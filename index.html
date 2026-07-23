@@ -1,0 +1,939 @@
+<!DOCTYPE html>
+<html lang="km">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Infrastructure Map / ផែនទីហេដ្ឋារចនាសម្ព័ន្ធ</title>
+
+<!-- PWA install support -->
+<link rel="manifest" href="manifest.json">
+<meta name="theme-color" content="#e65100">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-192.png">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Infra Map">
+
+<!-- ====================================================================
+     SETUP: fill in these values before deploying
+     - GOOGLE_CLIENT_ID / GOOGLE_MAPS_API_KEY: your own Google credentials
+       (can reuse the same Google Cloud project as the RC map, but this
+       app's DATA and USER LIST are fully separate from RC mapping).
+     - INFRA_APPS_SCRIPT_URL: the /exec URL from deploying Code.gs. This one
+       script now handles BOTH login AND infrastructure pins, all in its own
+       Google Sheet - nothing here touches the RC mapping backend or Sheet.
+     ==================================================================== -->
+<script>
+  const GOOGLE_CLIENT_ID = "139380412075-23i2nbbp93ptgo01s7skq8bmc9d702to.apps.googleusercontent.com";
+  const GOOGLE_MAPS_API_KEY = "AIzaSyDIAZFEeStSgikgb9OYmLSCmmmUP7gz7ng";
+  // This ONE backend (Code.gs) now handles BOTH login (Google Sign-In / Name+PIN)
+  // AND infrastructure pins. It is fully independent from the RC mapping system -
+  // its own Sheet, its own Apps Script project, its own Users tab.
+  const INFRA_APPS_SCRIPT_URL = "https://script.google.com/macros/s/AKfycbwYjv-oQXOZnm-cSuMzgP1bOEVtlcwyGghuUceXCb7sqk0LgY7jQrMXtnv2UiQlEoVtzQ/exec";
+</script>
+<!-- ==================================================================== -->
+
+<script src="https://accounts.google.com/gsi/client" async defer></script>
+
+<style>
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    font-family: 'Khmer OS', 'Noto Sans Khmer', Arial, sans-serif;
+    background: #f4f6f5;
+    color: #1f2d24;
+  }
+  #loginScreen {
+    min-height: 100vh;
+    height: auto;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: flex-start;
+    gap: 16px;
+    padding: 30px 20px;
+    text-align: center;
+    overflow-y: auto;
+  }
+  #loginScreen h1 { color: #e65100; margin-bottom: 4px; }
+  #loginScreen p { color: #4a5c50; max-width: 340px; }
+  #errorBox {
+    color: #b3261e;
+    background: #fdecea;
+    border: 1px solid #f5c2c0;
+    padding: 10px 14px;
+    border-radius: 8px;
+    display: none;
+    max-width: 340px;
+  }
+  #appScreen { display: none; height: 100vh; flex-direction: column; position: relative; }
+  #topBar {
+    background: #e65100;
+    color: white;
+    padding: 10px 16px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 8px;
+    z-index: 10;
+  }
+  #topBar .userInfo { font-size: 13px; }
+  #topBar button {
+    background: #ef6c00;
+    color: white;
+    border: none;
+    padding: 8px 12px;
+    border-radius: 6px;
+    cursor: pointer;
+    font-size: 13px;
+    white-space: nowrap;
+  }
+  #topBar button:hover { background: #bf5400; }
+  #topBar button.secondary { background: #6d6d6d; }
+  #topBar button.secondary:hover { background: #555; }
+  #infraSearchBox { position: relative; flex: 1; min-width: 220px; max-width: 360px; }
+  #infraSearchBox input {
+    width: 100%;
+    padding: 7px 10px;
+    border-radius: 6px;
+    border: none;
+    font-size: 14px;
+  }
+  #infraSearchResults {
+    display: none;
+    position: absolute;
+    top: 100%; left: 0; right: 0;
+    background: white;
+    border-radius: 8px;
+    margin-top: 4px;
+    max-height: 280px;
+    overflow-y: auto;
+    box-shadow: 0 4px 14px rgba(0,0,0,0.3);
+    z-index: 40;
+  }
+  #infraSearchResults .infraResultItem {
+    padding: 9px 10px;
+    border-bottom: 1px solid #eee;
+    cursor: pointer;
+    color: #1f2d24;
+    font-size: 13px;
+  }
+  #infraSearchResults .infraResultItem:last-child { border-bottom: none; }
+  #infraSearchResults .infraResultItem:hover, #infraSearchResults .infraResultItem.active { background: #f4f6f5; }
+  #infraSearchResults .irName { font-weight: bold; }
+  #infraSearchResults .irMeta { font-size: 11px; color: #666; margin-top: 2px; }
+  #infraSearchResults .irType { float: right; font-size: 11px; padding: 2px 7px; border-radius: 10px; background: #fff3e0; color: #bf5400; }
+  #infraSearchResults .irNoResults { padding: 12px; font-size: 13px; color: #888; text-align: center; }
+  #geocodeStatus {
+    display: none;
+    position: fixed;
+    bottom: 12px; left: 12px; right: 12px;
+    text-align: center;
+    background: #0d47a1;
+    color: white;
+    padding: 8px;
+    border-radius: 8px;
+    font-size: 13px;
+    z-index: 30;
+    box-shadow: 0 2px 8px rgba(0,0,0,0.25);
+  }
+  #map { flex: 1; width: 100%; }
+
+  .floatPanel {
+    display: none;
+    position: fixed;
+    top: 52px; right: 10px;
+    width: 320px;
+    max-width: calc(100vw - 20px);
+    background: white;
+    box-shadow: 0 4px 14px rgba(0,0,0,0.25);
+    border-radius: 10px;
+    z-index: 25;
+    max-height: 78vh;
+    overflow-y: auto;
+  }
+  .floatPanel .panelHeader {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 10px 14px;
+    color: white;
+    border-radius: 10px 10px 0 0;
+    position: sticky;
+    top: 0;
+    background: #e65100;
+  }
+  .floatPanel .panelBody { padding: 12px 14px 16px; }
+  .floatPanel label { display: block; margin-top: 10px; font-size: 12px; color: #444; }
+  .floatPanel input, .floatPanel textarea, .floatPanel select {
+    width: 100%;
+    padding: 7px;
+    border: 1px solid #ccc;
+    border-radius: 6px;
+    font-size: 13px;
+    margin-top: 3px;
+  }
+  .floatPanel .hint {
+    margin-top: 10px;
+    padding: 8px;
+    border-radius: 6px;
+    font-size: 12px;
+    display: none;
+  }
+  .floatPanel .hint.warn { background: #fff3cd; color: #664d03; }
+  .floatPanel .hint.ok { background: #e8f5e9; color: #1b5e20; }
+  .floatPanel .rowBtns { display: flex; gap: 8px; margin-top: 14px; }
+  .floatPanel .rowBtns button {
+    flex: 1;
+    padding: 9px;
+    border-radius: 6px;
+    border: none;
+    font-size: 13px;
+    cursor: pointer;
+  }
+  .btnPrimary { background: #e65100; color: white; }
+  .btnCancel { background: #eee; color: #333; }
+  .infoWindowContent { font-size: 14px; }
+  .infoWindowContent .dirBtn {
+    display: inline-block;
+    margin-top: 6px;
+    background: #1b5e20;
+    color: white;
+    padding: 6px 10px;
+    border-radius: 6px;
+    text-decoration: none;
+    font-size: 13px;
+  }
+  .infoWindowContent .deletePinBtn {
+    display: block;
+    margin-top: 8px;
+    background: #b3261e;
+    color: white;
+    padding: 6px 10px;
+    border-radius: 6px;
+    border: none;
+    font-size: 13px;
+    cursor: pointer;
+    width: 100%;
+  }
+  .infoWindowContent .deletePinBtn:hover { background: #8f1e18; }
+
+  #infraTypeGrid {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 6px;
+    margin-top: 4px;
+  }
+  #infraTypeGrid .infraTypeOpt {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 3px;
+    padding: 7px 3px;
+    border-radius: 8px;
+    border: 2px solid transparent;
+    background: #f4f6f5;
+    cursor: pointer;
+    font-size: 10px;
+    text-align: center;
+    line-height: 1.2;
+    color: #333;
+  }
+  #infraTypeGrid .infraTypeOpt img { width: 26px; height: 34px; }
+  #infraTypeGrid .infraTypeOpt.selected { border-color: #e65100; background: #fff3e0; font-weight: bold; }
+
+  .infraMarkerLabel {
+    position: absolute;
+    transform: translate(-50%, 4px);
+    background: white;
+    color: #1f2d24;
+    font-size: 11px;
+    line-height: 1.3;
+    padding: 3px 7px;
+    border-radius: 6px;
+    box-shadow: 0 1px 5px rgba(0,0,0,0.35);
+    white-space: nowrap;
+    pointer-events: none;
+    border: 1px solid rgba(0,0,0,0.08);
+    max-width: 180px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .infraMarkerLabel .infraLabelType { font-weight: 700; }
+
+  #loadingOverlay {
+    position: fixed; inset: 0;
+    background: rgba(255,255,255,0.85);
+    display: flex; align-items: center; justify-content: center;
+    font-size: 15px; color: #e65100; z-index: 50;
+  }
+</style>
+</head>
+<body>
+
+<!-- LOGIN SCREEN -->
+<div id="loginScreen">
+  <h1>Infrastructure Map</h1>
+  <p>ផែនទីហេដ្ឋារចនាសម្ព័ន្ធ — សម្រាប់បុគ្គលិកនិង CVC ដែលមានសិទ្ធិចូលប្រើប៉ុណ្ណោះ<br>
+  <span style="font-size:13px;">For authorized World Vision staff and CVC only.</span></p>
+  <div id="errorBox"></div>
+  <div id="googleSignInBtn"></div>
+
+  <div style="margin:16px 0; color:#888; font-size:13px;">— OR —</div>
+
+  <div id="pinLoginBox">
+    <label style="display:block; font-size:13px; color:#444; margin-bottom:4px;">Name or Email / ឈ្មោះ ឬ អ៊ីមែល</label>
+    <input type="text" id="pinLoginName" list="pinNameDatalist" placeholder="Start typing your name or email..."
+      style="width:260px; padding:8px; border-radius:6px; border:1px solid #ccc; font-size:14px;" autocomplete="off">
+    <datalist id="pinNameDatalist"></datalist>
+    <label style="display:block; font-size:13px; color:#444; margin:10px 0 4px;">4-Digit PIN / លេខសម្ងាត់ ៤ខ្ទង់</label>
+    <input type="password" id="pinLoginPin" inputmode="numeric" maxlength="4" pattern="[0-9]{4}"
+      placeholder="••••" style="width:260px; padding:8px; border-radius:6px; border:1px solid #ccc; font-size:16px; letter-spacing:6px; text-align:center;">
+    <button id="pinLoginBtn" style="width:260px; margin-top:12px; padding:10px; background:#e65100; color:white; border:none; border-radius:6px; font-size:14px; cursor:pointer;">Log In</button>
+  </div>
+</div>
+
+<!-- MAIN APP SCREEN -->
+<div id="appScreen">
+  <div id="topBar">
+    <div class="userInfo" id="userInfo"></div>
+    <div id="infraSearchBox">
+      <input type="text" id="infraSearchInput" placeholder="🔍 Search: name, type, or village / ស្វែងរក" autocomplete="off">
+      <div id="infraSearchResults"></div>
+    </div>
+    <div id="topBtnGroup">
+      <button id="togglePinModeBtn">🏗️ Pin Infrastructure</button>
+      <button class="secondary" id="signOutBtn">Sign out</button>
+    </div>
+  </div>
+  <div id="geocodeStatus"></div>
+  <div id="map"></div>
+</div>
+
+<!-- Infrastructure pin: District/Commune/Village (free text) + Type + Name, then tap the map -->
+<div id="infraPanel" class="floatPanel">
+  <div class="panelHeader">
+    <strong>Pin Infrastructure / ចំណុចហេដ្ឋារចនាសម្ព័ន្ធ</strong>
+    <button id="closeInfraPanelBtn">✕</button>
+  </div>
+  <div class="panelBody">
+    <label>District / ស្រុក</label>
+    <input type="text" id="infraDistrict" list="infraDistrictList" placeholder="Type or pick a district...">
+    <datalist id="infraDistrictList"></datalist>
+
+    <label>Commune / ឃុំ</label>
+    <input type="text" id="infraCommune" list="infraCommuneList" placeholder="Type or pick a commune...">
+    <datalist id="infraCommuneList"></datalist>
+
+    <label>Village / ភូមិ</label>
+    <input type="text" id="infraVillage" list="infraVillageList" placeholder="Type or pick a village...">
+    <datalist id="infraVillageList"></datalist>
+
+    <label>Type / ប្រភេទ</label>
+    <div id="infraTypeGrid"></div>
+
+    <label id="infraOtherLabel" style="display:none;">Custom Type / សូមបញ្ជាក់ប្រភេទ</label>
+    <input type="text" id="infraOtherType" style="display:none;" placeholder="e.g. Community Fish Pond / សូមវាយប្រភេទ">
+
+    <label>Name of place / ឈ្មោះទីតាំង</label>
+    <input type="text" id="infraName" placeholder="e.g. Well near the pagoda">
+
+    <label>Notes (optional) / កំណត់ចំណាំ</label>
+    <textarea id="infraNotes" rows="2" placeholder="optional details"></textarea>
+
+    <div class="hint warn" id="infraTapHint">📍 Tap the map to place this pin (before or after filling in the details above).</div>
+    <div class="hint ok" id="infraSetHint">✅ Location set on the map. Tap again to adjust, or Save below.</div>
+
+    <div class="rowBtns">
+      <button class="btnCancel" id="infraCancelBtn">Cancel</button>
+      <button class="btnPrimary" id="infraSaveBtn">Save Pin</button>
+    </div>
+  </div>
+</div>
+
+<div id="loadingOverlay" style="display:none;">Loading...</div>
+
+<script>
+let map, currentUser, idToken, tempMarker, infraMode = false;
+let pinCredentials = null; // { loginCode, pin } - set when logging in via Name/Email + PIN instead of Google
+
+// ---- Infrastructure pins (wells, ponds, schools, health centers, etc.) ----
+let selectedInfraType = ''; // key into INFRA_TYPES, or '' if none chosen yet
+let infrastructures = []; // loaded from server: { id, district, commune, village, type, typeLabel, name, notes, lat, lng, pinnedBy }
+let infraMarkers = []; // [{ marker, info, label, id }]
+let LabelOverlay; // custom overlay class for always-visible type/name label, defined once google.maps is ready
+
+// Category catalog. Each has a Khmer/English label, a marker color, and a small
+// glyph (drawn with the SVG primitives below) so every category gets its own
+// distinct, professional-looking pin - no generic dots.
+const INFRA_TYPES = {
+  water_well:     { emoji: '💧', label: 'អណ្តូងទឹក (Water Well)',              color: '#0288d1' },
+  pond:           { emoji: '🌊', label: 'ស្រះទឹក (Pond)',                      color: '#0097a7' },
+  kindergarten:   { emoji: '🧸', label: 'សាលាមត្តេយ្យ (Kindergarten)',          color: '#ec407a' },
+  reading_camp:   { emoji: '📚', label: 'ជំរុំអំណាន (Reading Camp)',            color: '#7b1fa2' },
+  school:         { emoji: '🏫', label: 'សាលារៀន (School)',                    color: '#1565c0' },
+  temple:         { emoji: '🛕', label: 'ព្រះវិហារ (Temple / Pagoda)',         color: '#f9a825' },
+  health_center:  { emoji: '🏥', label: 'មណ្ឌលសុខភាព (Health Center)',         color: '#c62828' },
+  commune_hall:   { emoji: '🏛️', label: 'សាលាឃុំ (Commune Hall)',             color: '#00695c' },
+  water_station:  { emoji: '🚰', label: 'ស្ថានីយ៍ទឹកស្អាត (Clean Water Station)', color: '#00acc1' },
+  agri_community: { emoji: '🌾', label: 'សហគមន៍កសិកម្ម (Agriculture Community)', color: '#2e7d32' },
+  other:          { emoji: '📍', label: 'ផ្សេងទៀត (Other - type manually)',     color: '#616161' }
+};
+
+// Glyph paths drawn inside a 21x21 box, positioned with fill="currentColor" so
+// each one automatically takes on its category's color.
+const INFRA_GLYPHS = {
+  water_well: '<ellipse cx="10.5" cy="6" rx="7" ry="3" fill="none" stroke="currentColor" stroke-width="2"/><path d="M3.5 6v4a7 3 0 0014 0V6" fill="none" stroke="currentColor" stroke-width="2"/><line x1="10.5" y1="9" x2="10.5" y2="15.5" stroke="currentColor" stroke-width="2"/><rect x="8" y="15.5" width="5" height="4" rx="0.6" fill="currentColor"/>',
+  pond: '<path d="M1 7c2-2 4-2 6 0s4 2 6 0 4-2 6 0" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><path d="M1 12.5c2-2 4-2 6 0s4 2 6 0 4-2 6 0" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><path d="M1 18c2-2 4-2 6 0s4 2 6 0 4-2 6 0" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>',
+  kindergarten: '<rect x="1.5" y="11" width="7" height="7" rx="1.2" fill="currentColor"/><rect x="11.5" y="11" width="7" height="7" rx="1.2" fill="currentColor" opacity="0.72"/><rect x="6.5" y="2" width="7" height="7" rx="1.2" fill="currentColor" opacity="0.5"/>',
+  reading_camp: '<path d="M10.5 4.3c-2-1.5-5-2-8.5-1.1v13.3c3.5-0.9 6.5-0.4 8.5 1.1 2-1.5 5-2 8.5-1.1V3.2c-3.5-0.9-6.5-0.4-8.5 1.1z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><line x1="10.5" y1="4.3" x2="10.5" y2="17.6" stroke="currentColor" stroke-width="1.6"/>',
+  school: '<path d="M10.5 2.5L20 7L10.5 11.5L1 7z" fill="currentColor"/><path d="M5 9v4.6c0 1.5 2.5 3.1 5.5 3.1s5.5-1.6 5.5-3.1V9" fill="none" stroke="currentColor" stroke-width="1.7"/><line x1="20" y1="7" x2="20" y2="13" stroke="currentColor" stroke-width="1.7"/>',
+  temple: '<path d="M10.5 0.5L13.2 6H7.8z" fill="currentColor"/><rect x="8.3" y="6" width="4.4" height="3" fill="currentColor"/><path d="M3.5 18.5L5.8 9.5H15.2L17.5 18.5z" fill="currentColor"/><rect x="1.5" y="18.5" width="18" height="2" fill="currentColor"/>',
+  health_center: '<circle cx="10.5" cy="10.5" r="9" fill="none" stroke="currentColor" stroke-width="1.7"/><rect x="9" y="5" width="3" height="11" fill="currentColor"/><rect x="5" y="9" width="11" height="3" fill="currentColor"/>',
+  commune_hall: '<path d="M10.5 1.5L18.5 7H2.5z" fill="currentColor"/><rect x="3.5" y="7" width="14" height="10.5" fill="none" stroke="currentColor" stroke-width="1.7"/><rect x="9" y="11" width="3" height="6.5" fill="currentColor"/><line x1="3.5" y1="17.5" x2="17.5" y2="17.5" stroke="currentColor" stroke-width="1.7"/>',
+  water_station: '<path d="M10.5 1.5c0 0-6.5 7.4-6.5 11.6a6.5 6.5 0 0013 0c0-4.2-6.5-11.6-6.5-11.6z" fill="currentColor"/><path d="M5.5 15.5h10" stroke="#ffffff" stroke-width="1.4"/>',
+  agri_community: '<path d="M10.5 19.5c0-9.5 7.5-13.5 9.5-13.5-1 8.4-4.2 13.5-9.5 13.5z" fill="currentColor"/><path d="M10.5 19.5c0-9.5-7.5-13.5-9.5-13.5 1 8.4 4.2 13.5 9.5 13.5z" fill="currentColor" opacity="0.68"/><line x1="10.5" y1="19.5" x2="10.5" y2="8.5" stroke="currentColor" stroke-width="1.5"/>',
+  other: '<path d="M10.5 0.8l2.7 6.1 6.6 0.7-5 4.5 1.5 6.5-5.8-3.4-5.8 3.4 1.5-6.5-5-4.5 6.6-0.7z" fill="currentColor"/>'
+};
+
+// Builds a Google Maps icon (teardrop pin with a colored badge + glyph) for a
+// given infrastructure type key.
+function infraPinIcon(typeKey) {
+  const t = INFRA_TYPES[typeKey] || INFRA_TYPES.other;
+  const glyph = INFRA_GLYPHS[typeKey] || INFRA_GLYPHS.other;
+  const svg =
+    '<svg xmlns="http://www.w3.org/2000/svg" width="34" height="44" viewBox="0 0 34 44">' +
+      '<path d="M17 0C7.61 0 0 7.61 0 17c0 12.75 17 27 17 27s17-14.25 17-27C34 7.61 26.39 0 17 0z" fill="' + t.color + '" stroke="#ffffff" stroke-width="1.5"/>' +
+      '<circle cx="17" cy="15.5" r="11.5" fill="#ffffff"/>' +
+      '<g transform="translate(6.5,5)" fill="' + t.color + '" color="' + t.color + '">' + glyph + '</g>' +
+    '</svg>';
+  return {
+    url: 'data:image/svg+xml;charset=UTF-8,' + encodeURIComponent(svg),
+    scaledSize: new google.maps.Size(34, 44),
+    anchor: new google.maps.Point(17, 44)
+  };
+}
+
+// Small static <img> version (data URI, no google.maps needed) for the type-picker grid in the panel.
+function infraPinIconDataUrl(typeKey) {
+  const t = INFRA_TYPES[typeKey] || INFRA_TYPES.other;
+  const glyph = INFRA_GLYPHS[typeKey] || INFRA_GLYPHS.other;
+  const svg =
+    '<svg xmlns="http://www.w3.org/2000/svg" width="34" height="44" viewBox="0 0 34 44">' +
+      '<path d="M17 0C7.61 0 0 7.61 0 17c0 12.75 17 27 17 27s17-14.25 17-27C34 7.61 26.39 0 17 0z" fill="' + t.color + '" stroke="#ffffff" stroke-width="1.5"/>' +
+      '<circle cx="17" cy="15.5" r="11.5" fill="#ffffff"/>' +
+      '<g transform="translate(6.5,5)" fill="' + t.color + '" color="' + t.color + '">' + glyph + '</g>' +
+    '</svg>';
+  return 'data:image/svg+xml;charset=UTF-8,' + encodeURIComponent(svg);
+}
+
+// Returns whichever credential fields should be sent with each request,
+// depending on whether this session logged in via Google or via Name/Email + PIN.
+function authCredentials() {
+  if (pinCredentials) return { loginCode: pinCredentials.loginCode, pin: pinCredentials.pin };
+  return { idToken: idToken };
+}
+
+// ---------- Google Sign-In ----------
+window.onload = function() {
+  google.accounts.id.initialize({
+    client_id: GOOGLE_CLIENT_ID,
+    callback: handleCredentialResponse
+  });
+  google.accounts.id.renderButton(
+    document.getElementById('googleSignInBtn'),
+    { theme: 'filled_blue', size: 'large', text: 'signin_with' }
+  );
+  loadPinLoginNames();
+};
+
+// ---------- Name/Email + 4-digit PIN login (for CVC without a Google account) ----------
+let pinNameDisplayToCode = {}; // "Sok Dara (sok@wvi.org)" -> "sok@wvi.org"
+
+function loadPinLoginNames() {
+  fetch(INFRA_APPS_SCRIPT_URL, {
+    method: 'POST',
+    headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+    body: JSON.stringify({ action: 'getLoginOptions' })
+  })
+  .then(r => r.json())
+  .then(data => {
+    if (!data.ok) return;
+    pinNameDisplayToCode = {};
+    const datalist = document.getElementById('pinNameDatalist');
+    let options = '';
+    data.options.forEach(o => {
+      const display = o.name + ' (' + o.loginCode + ')';
+      pinNameDisplayToCode[display] = o.loginCode;
+      options += `<option value="${escapeHtml(display)}">`;
+    });
+    datalist.innerHTML = options;
+  })
+  .catch(() => { /* silently ignore - Google Sign-In still works if this fails */ });
+}
+
+document.getElementById('pinLoginBtn').addEventListener('click', () => {
+  const typedName = document.getElementById('pinLoginName').value.trim();
+  const loginCode = pinNameDisplayToCode[typedName] || typedName; // allow typing the email/name directly too
+  const pin = document.getElementById('pinLoginPin').value.trim();
+  if (!typedName) { showError('Please enter your name or email, and pick the matching suggestion if one appears.'); return; }
+  if (!/^[0-9]{4}$/.test(pin)) { showError('PIN must be exactly 4 digits.'); return; }
+
+  showLoading(true);
+  fetch(INFRA_APPS_SCRIPT_URL, {
+    method: 'POST',
+    headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+    body: JSON.stringify({ action: 'login', loginCode: loginCode, pin: pin })
+  })
+  .then(r => r.json())
+  .then(data => {
+    showLoading(false);
+    if (!data.ok) { showError(data.error || 'Login failed. Check your name/email and PIN.'); return; }
+    pinCredentials = { loginCode: loginCode, pin: pin };
+    onLoginSuccess(data);
+  })
+  .catch(err => { showLoading(false); showError('Network error contacting server. ' + err.message); });
+});
+document.getElementById('pinLoginPin').addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') document.getElementById('pinLoginBtn').click();
+});
+
+function handleCredentialResponse(response) {
+  idToken = response.credential;
+  showLoading(true);
+  fetch(INFRA_APPS_SCRIPT_URL, {
+    method: 'POST',
+    headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+    body: JSON.stringify({ action: 'login', idToken: idToken })
+  })
+  .then(r => r.json())
+  .then(data => {
+    showLoading(false);
+    if (!data.ok) {
+      showError(data.error || 'Login failed.');
+      return;
+    }
+    onLoginSuccess(data);
+  })
+  .catch(err => {
+    showLoading(false);
+    showError('Network error contacting server. ' + err.message);
+  });
+}
+
+function onLoginSuccess(data) {
+  currentUser = data.user;
+
+  document.getElementById('loginScreen').style.display = 'none';
+  document.getElementById('appScreen').style.display = 'flex';
+  document.getElementById('userInfo').textContent =
+    currentUser.name + ' (' + currentUser.role + ')';
+
+  initMap();
+  loadInfrastructures();
+}
+
+function showError(msg) {
+  const box = document.getElementById('errorBox');
+  box.textContent = msg;
+  box.style.display = 'block';
+}
+function showLoading(on) {
+  document.getElementById('loadingOverlay').style.display = on ? 'flex' : 'none';
+}
+function escapeHtml(str) {
+  return String(str).replace(/[&<>"']/g, s => ({
+    '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'
+  }[s]));
+}
+function uniqueSorted(arr) {
+  return [...new Set(arr.filter(Boolean))].sort();
+}
+
+// ---------- Infrastructure: type picker grid (built once, doesn't need google.maps) ----------
+function buildInfraTypeGrid() {
+  const grid = document.getElementById('infraTypeGrid');
+  grid.innerHTML = Object.keys(INFRA_TYPES).map(key => {
+    const t = INFRA_TYPES[key];
+    return `<div class="infraTypeOpt" data-type="${key}" title="${escapeHtml(t.label)}">
+        <img src="${infraPinIconDataUrl(key)}" alt="${t.emoji}">
+        <span>${t.emoji} ${escapeHtml(t.label.split(' (')[0])}</span>
+      </div>`;
+  }).join('');
+  grid.querySelectorAll('.infraTypeOpt').forEach(el => {
+    el.addEventListener('click', () => {
+      grid.querySelectorAll('.infraTypeOpt').forEach(o => o.classList.remove('selected'));
+      el.classList.add('selected');
+      selectedInfraType = el.dataset.type;
+      const isOther = selectedInfraType === 'other';
+      document.getElementById('infraOtherLabel').style.display = isOther ? 'block' : 'none';
+      document.getElementById('infraOtherType').style.display = isOther ? 'block' : 'none';
+      // If a temp marker is already on the map, refresh its icon to match the newly chosen type
+      if (tempMarker && infraMode) {
+        tempMarker.setIcon(infraPinIcon(selectedInfraType));
+      }
+    });
+  });
+}
+buildInfraTypeGrid();
+
+// Loads infrastructure pins from the INFRA_APPS_SCRIPT_URL backend (see Code.gs).
+function loadInfrastructures() {
+  if (!INFRA_APPS_SCRIPT_URL || INFRA_APPS_SCRIPT_URL.indexOf('PASTE_YOUR') !== -1) {
+    showGeocodeStatus('⚠️ INFRA_APPS_SCRIPT_URL is not configured yet - see the setup comment at the top of this file.', 8000);
+    return;
+  }
+  fetch(INFRA_APPS_SCRIPT_URL, {
+    method: 'POST',
+    headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+    body: JSON.stringify({ action: 'getInfrastructures' })
+  })
+  .then(r => r.json())
+  .then(data => {
+    if (!data.ok) return;
+    infrastructures = data.infrastructures || [];
+    renderInfrastructureMarkers();
+    updateLocationDatalists();
+  })
+  .catch(() => { showGeocodeStatus('⚠️ Could not load pins - check your network connection.', 6000); });
+}
+
+function renderInfrastructureMarkers() {
+  if (!map || !window.google || !google.maps) { setTimeout(renderInfrastructureMarkers, 300); return; }
+  infraMarkers.forEach(entry => { entry.marker.setMap(null); if (entry.label) entry.label.setMap(null); });
+  infraMarkers = [];
+  infrastructures.forEach(addMarkerForInfrastructure);
+}
+
+// Builds/refreshes the District/Commune/Village <datalist> suggestions from
+// whatever has already been pinned, since this standalone app has no RC
+// roster to draw village names from. Typing a brand-new name is always fine.
+function updateLocationDatalists() {
+  const districts = uniqueSorted(infrastructures.map(i => i.district));
+  document.getElementById('infraDistrictList').innerHTML =
+    districts.map(d => `<option value="${escapeHtml(d)}">`).join('');
+
+  const typedDistrict = document.getElementById('infraDistrict').value.trim().toLowerCase();
+  const communePool = typedDistrict
+    ? infrastructures.filter(i => String(i.district || '').trim().toLowerCase() === typedDistrict)
+    : infrastructures;
+  const communes = uniqueSorted(communePool.map(i => i.commune));
+  document.getElementById('infraCommuneList').innerHTML =
+    communes.map(c => `<option value="${escapeHtml(c)}">`).join('');
+
+  const typedCommune = document.getElementById('infraCommune').value.trim().toLowerCase();
+  const villagePool = typedCommune
+    ? communePool.filter(i => String(i.commune || '').trim().toLowerCase() === typedCommune)
+    : communePool;
+  const villages = uniqueSorted(villagePool.map(i => i.village));
+  document.getElementById('infraVillageList').innerHTML =
+    villages.map(v => `<option value="${escapeHtml(v)}">`).join('');
+}
+['infraDistrict', 'infraCommune'].forEach(id => {
+  document.getElementById(id).addEventListener('input', updateLocationDatalists);
+});
+
+// ---------- Google Maps ----------
+function loadGoogleMapsScript() {
+  const script = document.createElement('script');
+  script.src = 'https://maps.googleapis.com/maps/api/js?key=' + GOOGLE_MAPS_API_KEY;
+  document.head.appendChild(script);
+}
+loadGoogleMapsScript();
+
+function initMap() {
+  const center = { lat: 11.5564, lng: 104.9282 }; // Phnom Penh, Cambodia - default view
+
+  function setup() {
+    if (!window.google || !google.maps) { setTimeout(setup, 200); return; }
+
+    if (!LabelOverlay) {
+      LabelOverlay = class extends google.maps.OverlayView {
+        constructor(position, html, gmap) {
+          super();
+          this.position = position;
+          this.html = html;
+          this.div = null;
+          this.setMap(gmap);
+        }
+        onAdd() {
+          const div = document.createElement('div');
+          div.className = 'infraMarkerLabel';
+          div.innerHTML = this.html;
+          this.div = div;
+          this.getPanes().overlayLayer.appendChild(div);
+        }
+        draw() {
+          const proj = this.getProjection();
+          if (!proj || !this.div) return;
+          const pos = proj.fromLatLngToDivPixel(this.position);
+          this.div.style.left = pos.x + 'px';
+          this.div.style.top = pos.y + 'px';
+        }
+        onRemove() {
+          if (this.div) { this.div.parentNode.removeChild(this.div); this.div = null; }
+        }
+      };
+    }
+
+    map = new google.maps.Map(document.getElementById('map'), {
+      center: center,
+      zoom: 12
+    });
+
+    map.addListener('click', (e) => {
+      if (infraMode) onInfraMapTapped(e.latLng.lat(), e.latLng.lng());
+    });
+
+    renderInfrastructureMarkers();
+  }
+  setup();
+}
+
+/* =========================================================================
+   INFRASTRUCTURE PINS: Water wells, ponds, schools, health centers, etc.
+   ========================================================================= */
+document.getElementById('togglePinModeBtn').addEventListener('click', () => {
+  document.getElementById('infraPanel').style.display = 'block';
+  document.getElementById('infraDistrict').value = '';
+  document.getElementById('infraCommune').value = '';
+  document.getElementById('infraVillage').value = '';
+  updateLocationDatalists();
+  document.getElementById('infraTypeGrid').querySelectorAll('.infraTypeOpt').forEach(o => o.classList.remove('selected'));
+  selectedInfraType = '';
+  document.getElementById('infraOtherLabel').style.display = 'none';
+  document.getElementById('infraOtherType').style.display = 'none';
+  document.getElementById('infraOtherType').value = '';
+  document.getElementById('infraName').value = '';
+  document.getElementById('infraNotes').value = '';
+  document.getElementById('infraTapHint').style.display = 'block';
+  document.getElementById('infraSetHint').style.display = 'none';
+  infraMode = true;
+  if (tempMarker) { tempMarker.setMap(null); tempMarker = null; }
+});
+document.getElementById('closeInfraPanelBtn').addEventListener('click', closeInfraPanel);
+document.getElementById('infraCancelBtn').addEventListener('click', closeInfraPanel);
+function closeInfraPanel() {
+  document.getElementById('infraPanel').style.display = 'none';
+  infraMode = false;
+  if (tempMarker) { tempMarker.setMap(null); tempMarker = null; }
+}
+
+function onInfraMapTapped(lat, lng) {
+  const panel = document.getElementById('infraPanel');
+  panel.dataset.lat = lat;
+  panel.dataset.lng = lng;
+  if (tempMarker) tempMarker.setMap(null);
+  tempMarker = new google.maps.Marker({
+    position: { lat, lng }, map,
+    icon: selectedInfraType ? infraPinIcon(selectedInfraType) : infraPinIcon('other')
+  });
+  document.getElementById('infraTapHint').style.display = 'none';
+  document.getElementById('infraSetHint').style.display = 'block';
+}
+
+document.getElementById('infraSaveBtn').addEventListener('click', () => {
+  const panel = document.getElementById('infraPanel');
+  const district = document.getElementById('infraDistrict').value.trim();
+  const commune = document.getElementById('infraCommune').value.trim();
+  const village = document.getElementById('infraVillage').value.trim();
+  const name = document.getElementById('infraName').value.trim();
+  const notes = document.getElementById('infraNotes').value.trim();
+  const otherType = document.getElementById('infraOtherType').value.trim();
+
+  if (!district || !commune || !village) { alert('Please fill in District, Commune, and Village.'); return; }
+  if (!selectedInfraType) { alert('Please choose a Type from the icons above.'); return; }
+  if (selectedInfraType === 'other' && !otherType) { alert('Please type the custom Type name.'); return; }
+  if (!name) { alert('Please type a Name for this location.'); return; }
+  if (!panel.dataset.lat || !panel.dataset.lng) { alert('Please tap the map to place the pin first.'); return; }
+
+  const typeLabel = selectedInfraType === 'other' ? otherType : INFRA_TYPES[selectedInfraType].label;
+  const pinnedBy = (currentUser && (currentUser.name || currentUser.email)) || '';
+
+  showLoading(true);
+  fetch(INFRA_APPS_SCRIPT_URL, {
+    method: 'POST',
+    headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+    body: JSON.stringify({
+      action: 'addInfrastructure',
+      district, commune, village,
+      type: selectedInfraType, typeLabel: typeLabel,
+      name: name, notes: notes,
+      lat: panel.dataset.lat, lng: panel.dataset.lng,
+      pinnedBy: pinnedBy
+    })
+  })
+  .then(r => r.json())
+  .then(data => {
+    showLoading(false);
+    if (!data.ok) { alert(data.error || 'Could not save.'); return; }
+    const item = {
+      id: data.id || (district + '|' + commune + '|' + village + '|' + name + '|' + panel.dataset.lat),
+      district, commune, village,
+      type: selectedInfraType, typeLabel: typeLabel,
+      name: name, notes: notes,
+      lat: panel.dataset.lat, lng: panel.dataset.lng,
+      pinnedBy: pinnedBy
+    };
+    infrastructures.push(item);
+    addMarkerForInfrastructure(item);
+    updateLocationDatalists();
+    if (tempMarker) { tempMarker.setMap(null); tempMarker = null; }
+    closeInfraPanel();
+  })
+  .catch(err => { showLoading(false); alert('Network error: ' + err.message); });
+});
+
+function addMarkerForInfrastructure(item) {
+  const position = { lat: parseFloat(item.lat), lng: parseFloat(item.lng) };
+  const marker = new google.maps.Marker({
+    position: position,
+    map: map,
+    icon: infraPinIcon(item.type),
+    title: (item.typeLabel || item.type) + ' - ' + item.name
+  });
+
+  const labelHtml = '<span class="infraLabelType">' + escapeHtml(INFRA_TYPES[item.type] ? INFRA_TYPES[item.type].emoji : '📍') + '</span> ' + escapeHtml(item.name);
+  const label = new LabelOverlay(marker.getPosition(), labelHtml, map);
+
+  const info = new google.maps.InfoWindow({
+    content: `<div class="infoWindowContent">
+        <strong>${escapeHtml(item.typeLabel || item.type)}</strong><br>
+        <strong>${escapeHtml(item.name)}</strong><br>
+        ${item.village ? escapeHtml(item.village) + ', ' + escapeHtml(item.commune) + ', ' + escapeHtml(item.district) + '<br>' : ''}
+        ${item.notes ? '<em>' + escapeHtml(item.notes) + '</em><br>' : ''}
+        <span style="font-size:12px;color:#666;">Pinned by ${escapeHtml(item.pinnedBy || '')}</span><br>
+        <a class="dirBtn" target="_blank"
+           href="https://www.google.com/maps/dir/?api=1&destination=${item.lat},${item.lng}">
+           Get Directions</a>
+        <button class="deletePinBtn" onclick="deleteInfrastructureHandler('${escapeHtml(String(item.id)).replace(/'/g, "\\'")}')">🗑 Delete this pin</button>
+      </div>`
+  });
+  marker.addListener('click', () => info.open(map, marker));
+  infraMarkers.push({ marker, info, label, id: item.id });
+}
+
+function deleteInfrastructureHandler(id) {
+  if (!confirm('Delete this infrastructure pin? This cannot be undone.')) return;
+  showLoading(true);
+  fetch(INFRA_APPS_SCRIPT_URL, {
+    method: 'POST',
+    headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+    body: JSON.stringify({ action: 'deleteInfrastructure', id: id })
+  })
+  .then(r => r.json())
+  .then(data => {
+    showLoading(false);
+    if (!data.ok) { alert(data.error || 'Could not delete.'); return; }
+    const idx = infraMarkers.findIndex(e => String(e.id) === String(id));
+    if (idx >= 0) {
+      infraMarkers[idx].info.close();
+      infraMarkers[idx].marker.setMap(null);
+      if (infraMarkers[idx].label) infraMarkers[idx].label.setMap(null);
+      infraMarkers.splice(idx, 1);
+    }
+    infrastructures = infrastructures.filter(i => String(i.id) !== String(id));
+    updateLocationDatalists();
+  })
+  .catch(err => { showLoading(false); alert('Network error: ' + err.message); });
+}
+
+/* =========================================================================
+   SEARCH: type a name, type of place, or village to jump to a pinned
+   infrastructure item on the map.
+   ========================================================================= */
+const infraSearchInput = document.getElementById('infraSearchInput');
+const infraSearchResults = document.getElementById('infraSearchResults');
+
+infraSearchInput.addEventListener('input', function() {
+  renderInfraSearchResults(this.value);
+});
+infraSearchInput.addEventListener('focus', function() {
+  if (this.value.trim()) renderInfraSearchResults(this.value);
+});
+infraSearchInput.addEventListener('keydown', function(e) {
+  if (e.key === 'Enter') {
+    const first = infraSearchResults.querySelector('.infraResultItem');
+    if (first) first.click();
+  } else if (e.key === 'Escape') {
+    infraSearchResults.style.display = 'none';
+  }
+});
+document.addEventListener('click', function(e) {
+  if (!document.getElementById('infraSearchBox').contains(e.target)) {
+    infraSearchResults.style.display = 'none';
+  }
+});
+
+function renderInfraSearchResults(query) {
+  const q = query.trim().toLowerCase();
+  if (!q) { infraSearchResults.style.display = 'none'; infraSearchResults.innerHTML = ''; return; }
+
+  const matches = infrastructures.filter(i => {
+    return String(i.name || '').toLowerCase().includes(q) ||
+           String(i.typeLabel || '').toLowerCase().includes(q) ||
+           String(i.village || '').toLowerCase().includes(q) ||
+           String(i.commune || '').toLowerCase().includes(q) ||
+           String(i.district || '').toLowerCase().includes(q);
+  }).slice(0, 20);
+
+  if (!matches.length) {
+    infraSearchResults.innerHTML = '<div class="irNoResults">No matching pin found / រកមិនឃើញ</div>';
+    infraSearchResults.style.display = 'block';
+    return;
+  }
+
+  infraSearchResults.innerHTML = matches.map(i => {
+    const t = INFRA_TYPES[i.type];
+    return `<div class="infraResultItem" data-id="${escapeHtml(String(i.id))}">
+        <span class="irType">${t ? t.emoji : '📍'} ${escapeHtml((i.typeLabel || '').split(' (')[0])}</span>
+        <div class="irName">${escapeHtml(i.name)}</div>
+        <div class="irMeta">${escapeHtml(i.village)}, ${escapeHtml(i.commune)}, ${escapeHtml(i.district)}</div>
+      </div>`;
+  }).join('');
+  infraSearchResults.style.display = 'block';
+
+  infraSearchResults.querySelectorAll('.infraResultItem').forEach(el => {
+    el.addEventListener('click', () => {
+      const id = el.dataset.id;
+      const entry = infraMarkers.find(m => String(m.id) === String(id));
+      if (entry) {
+        infraSearchResults.style.display = 'none';
+        infraSearchInput.value = '';
+        map.panTo(entry.marker.getPosition());
+        map.setZoom(17);
+        entry.info.open(map, entry.marker);
+      }
+    });
+  });
+}
+
+function showGeocodeStatus(msg, autoHideMs) {
+  const box = document.getElementById('geocodeStatus');
+  box.textContent = msg;
+  box.style.display = msg ? 'block' : 'none';
+  if (autoHideMs) {
+    clearTimeout(showGeocodeStatus._t);
+    showGeocodeStatus._t = setTimeout(() => { box.style.display = 'none'; }, autoHideMs);
+  }
+}
+
+// ---------- Sign out ----------
+document.getElementById('signOutBtn').addEventListener('click', () => {
+  google.accounts.id.disableAutoSelect();
+  location.reload();
+});
+</script>
+<script>
+  if ('serviceWorker' in navigator) {
+    window.addEventListener('load', () => {
+      navigator.serviceWorker.register('service-worker.js').catch(err => {
+        console.warn('Service worker registration failed:', err);
+      });
+    });
+  }
+</script>
+</body>
+</html>

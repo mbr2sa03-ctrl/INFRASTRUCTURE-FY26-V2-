@@ -1,0 +1,31 @@
+{
+  "name": "Infrastructure Map",
+  "short_name": "Infra Map",
+  "description": "Infrastructure Map / \u1795\u17c2\u1793\u1791\u17b8\u17a0\u17c1\u178f\u17d2\u178b\u17b6\u179a\u1785\u1793\u17b6\u179f\u1798\u17d2\u1796\u17d0\u1793\u17d2\u1792 \u2014 \u179f\u1798\u17d2\u179a\u17b6\u1794\17cb\u1794\u17bb\u1782\u17d2\u1782\u179b\u17b7\u1780\u1793\u17b7\u1784 CVC",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "background_color": "#f4f6f5",
+  "theme_color": "#e65100",
+  "icons": [
+    {
+      "src": "icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "icon-512-maskable.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ]
+}
